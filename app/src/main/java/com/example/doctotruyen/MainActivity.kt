@@ -167,13 +167,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val engine = tts ?: return
         allVoices.clear()
         engine.voices?.let { voices ->
-            val sorted = voices
-                .filter { !it.features.contains("notInstalled") }
-                .sortedWith(
-                    compareBy<android.speech.tts.Voice> { if (it.locale.language == "vi") 0 else 1 }
-                        .thenBy { if (it.isNetworkConnectionRequired) 1 else 0 }
-                        .thenBy { it.name }
-                )
+            val sorted = voices.sortedWith(
+                compareBy<android.speech.tts.Voice> { if (it.locale.language == "vi") 0 else 1 }
+                    .thenBy { if (it.features.contains("notInstalled")) 1 else 0 }
+                    .thenBy { if (it.isNetworkConnectionRequired) 1 else 0 }
+                    .thenBy { it.name }
+            )
             allVoices.addAll(sorted)
         }
         rebuildDisplayedVoices()
@@ -191,7 +190,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun applyVoiceSelection(voiceName: String?) {
         val engine = tts ?: return
-        if (voiceName.isNullOrBlank()) return
+        if (voiceName.isNullOrBlank()) {
+            engine.language = Locale("vi", "VN")
+            return
+        }
         val target = allVoices.firstOrNull { it.name == voiceName } ?: return
         val ok = runCatching {
             engine.voice = target
@@ -286,17 +288,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         fun bindVoicesAdapter() {
             rebuildDisplayedVoices()
-            val labels = if (displayedVoices.isEmpty()) {
-                listOf("Giọng mặc định hệ thống")
-            } else {
+            val labels = mutableListOf("Mặc định hệ thống (Tiếng Việt)")
+            labels.addAll(
                 displayedVoices.map { v ->
                     val mode = if (v.isNetworkConnectionRequired) "Online" else "Offline"
                     "${v.locale.toLanguageTag()} • ${v.name.takeLast(14)} ($mode)"
                 }
-            }
+            )
             spVoices.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
             val idx = displayedVoices.indexOfFirst { it.name == selectedVoiceName }
-            if (idx >= 0) spVoices.setSelection(idx)
+            spVoices.setSelection(if (idx >= 0) idx + 1 else 0)
         }
 
         chipGroup.check(selectedPresetId)
@@ -328,7 +329,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         spVoices.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p0: AdapterView<*>?, p1: View?, pos: Int, id: Long) {
-                val chosen = displayedVoices.getOrNull(pos) ?: return
+                if (pos == 0) {
+                    selectedVoiceName = null
+                    tts?.language = Locale("vi", "VN")
+                    savePrefsAndHistory()
+                    return
+                }
+                val chosen = displayedVoices.getOrNull(pos - 1) ?: return
                 selectedVoiceName = chosen.name
                 applyVoiceSelection(chosen.name)
                 savePrefsAndHistory()
