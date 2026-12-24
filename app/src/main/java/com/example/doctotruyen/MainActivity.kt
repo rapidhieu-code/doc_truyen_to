@@ -3,7 +3,11 @@ package com.example.doctotruyen
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
@@ -12,6 +16,7 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
+import android.view.View
 import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -50,6 +55,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var currentWordIndex = 0
     private var isPlaying = false
 
+    private var currentChunkStartOffset = 0
+    private var currentChunkEndWordIndex = 0
+
     private var speechRate = 1.05f
     private var pitch = 1.0f
     private var fontSizeSp = 21f
@@ -62,6 +70,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val allVoices = mutableListOf<android.speech.tts.Voice>()
     private val displayedVoices = mutableListOf<android.speech.tts.Voice>()
     private val history = mutableListOf<HistoryItem>()
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     private val pickDocLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -108,12 +119,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onStart(utteranceId: String?) {}
 
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                if (utteranceId == "test_voice") return
                 runOnUiThread {
-                    val idx = wordRanges.indexOfFirst { start in it || (it.first in start until end) }
-                    if (idx >= 0) {
+                    if (!isPlaying) return@runOnUiThread
+                    val absStart = (currentChunkStartOffset + start).coerceIn(0, fullText.lastIndex.coerceAtLeast(0))
+                    val idx = findWordIndexByOffset(absStart)
+                    if (idx != currentWordIndex) {
                         currentWordIndex = idx
                         renderHighlight(scrollToWord = autoScroll)
-                        updateStatusText(if (isPlaying) "Đang đọc" else "Đã dừng")
+                        updateStatusText("Đang đọc")
                     }
                 }
             }
@@ -121,14 +135,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onDone(utteranceId: String?) {
                 if (utteranceId == "test_voice") return
                 runOnUiThread {
-                    if (isPlaying) {
-                        val nextIdx = currentWordIndex + 1
-                        if (nextIdx < wordRanges.size) {
-                            currentWordIndex = nextIdx
-                            speakFrom(currentWordIndex)
-                        } else {
-                            stopPlayback(resetToStart = true)
-                        }
+                    if (!isPlaying) return@runOnUiThread
+                    val nextIdx = (currentChunkEndWordIndex + 1).coerceAtLeast(currentWordIndex + 1)
+                    if (nextIdx < wordRanges.size) {
+                        currentWordIndex = nextIdx
+                        speakFrom(currentWordIndex)
+                    } else {
+                        stopPlayback(resetToStart = true)
                     }
                 }
             }
@@ -429,6 +442,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         updateStatusText("Đã dừng")
     }
 
+    private fun findWordIndexByOffset(absOffset: Int): Int {
+        var lo = 0
+        var hi = wordRanges.lastIndex
+        var best = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val r = wordRanges[mid]
+            when {
+                absOffset < r.first -> hi = mid - 1
+                absOffset > r.last -> lo = mid + 1
+                else -> return mid
+            }
+            if (r.first <= absOffset) best = mid
+        }
+        return best.coerceAtLeast(0)
+    }
+
     private fun renderHighlight(scrollToWord: Boolean) {
         val spannable = SpannableString(fullText)
         if (wordRanges.isNotEmpty() && currentWordIndex in wordRanges.indices) {
@@ -456,11 +486,45 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun requestAudioFocus(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener { focusChange ->
+                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                        runOnUiThread { stopPlayback(resetToStart = false) }
+                    }
+                }
+                .build()
+            audioFocusRequest = req
+            audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
+                AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun releaseAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(null)
+        }
+    }
+
     private fun startPlayback() {
         if (!ttsReady || wordRanges.isEmpty()) {
             Toast.makeText(this, "TTS đang khởi tạo hoặc chưa có nội dung", Toast.LENGTH_SHORT).show()
             return
         }
+        requestAudioFocus()
         isPlaying = true
         binding.btnPlayPause.text = "❚❚"
         setWakeLock(true)
@@ -470,7 +534,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun speakFrom(wordIndex: Int) {
         val engine = tts
         if (!ttsReady || engine == null) return
-        val startOffset = wordRanges.getOrNull(wordIndex)?.first ?: 0
+        val safeIdx = wordIndex.coerceIn(0, wordRanges.lastIndex)
+        val startOffset = wordRanges[safeIdx].first
         if (startOffset >= fullText.length) {
             stopPlayback(resetToStart = true)
             return
@@ -482,12 +547,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             stopPlayback(resetToStart = true)
             return
         }
+
+        currentChunkStartOffset = startOffset
+        val chunkEndAbs = (startOffset + chunk.length - 1).coerceAtLeast(startOffset)
+        currentChunkEndWordIndex = findWordIndexByOffset(chunkEndAbs).coerceAtLeast(safeIdx)
+        currentWordIndex = safeIdx
+
         engine.setSpeechRate(speechRate)
         engine.setPitch(pitch)
-        val utteranceId = "utt_$wordIndex"
+        val utteranceId = "utt_$safeIdx"
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
         }
+        renderHighlight(scrollToWord = autoScroll)
         updateStatusText("Đang đọc")
         val res = engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
         if (res == TextToSpeech.ERROR) {
@@ -499,6 +571,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun stopPlayback(resetToStart: Boolean) {
         isPlaying = false
         tts?.stop()
+        releaseAudioFocus()
         binding.btnPlayPause.text = "▶"
         setWakeLock(false)
         if (resetToStart) {
