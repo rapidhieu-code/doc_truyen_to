@@ -13,17 +13,20 @@ import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.view.WindowManager
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.LinearLayout
+import android.widget.CheckBox
 import android.widget.SeekBar
 import android.widget.Spinner
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.example.doctotruyen.databinding.ActivityMainBinding
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.chip.ChipGroup
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -47,19 +50,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var currentWordIndex = 0
     private var isPlaying = false
 
-    private var speechRate = 1.0f
+    private var speechRate = 1.05f
+    private var pitch = 1.0f
+    private var fontSizeSp = 21f
+    private var preferOffline = true
     private var keepScreenOn = false
+    private var autoScroll = true
+    private var selectedPresetId = R.id.chipDefault
     private var selectedVoiceName: String? = null
-    private val availableVoices = mutableListOf<android.speech.tts.Voice>()
 
+    private val allVoices = mutableListOf<android.speech.tts.Voice>()
+    private val displayedVoices = mutableListOf<android.speech.tts.Voice>()
     private val history = mutableListOf<HistoryItem>()
 
     private val pickDocLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        if (uri != null) {
-            loadFromUri(uri)
-        }
+        if (uri != null) loadFromUri(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,14 +75,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setContentView(binding.root)
 
         loadPrefsAndHistory()
-        tts = TextToSpeech(this, this)
+        binding.tvReader.textSize = fontSizeSp
 
+        tts = TextToSpeech(this, this)
         bindEvents()
-        if (fullText.isBlank()) {
-            loadSampleStory()
-        } else {
-            rebuildWordsAndRender(currentWordIndex, scrollToWord = false)
-        }
+
+        if (fullText.isBlank()) loadSampleStory()
+        else rebuildWordsAndRender(currentWordIndex, scrollToWord = false)
+
         updateWakeLockUi()
         updateHistoryBadge()
     }
@@ -89,33 +96,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         val engine = tts
         val viLocale = Locale("vi", "VN")
-        val langResult = engine?.isLanguageAvailable(viLocale) ?: TextToSpeech.LANG_MISSING_DATA
-        if (langResult >= TextToSpeech.LANG_AVAILABLE) {
-            engine?.language = viLocale
-        } else {
-            engine?.language = Locale.getDefault()
-        }
+        val avail = engine?.isLanguageAvailable(viLocale) ?: TextToSpeech.LANG_MISSING_DATA
+        engine?.language = if (avail >= TextToSpeech.LANG_AVAILABLE) viLocale else Locale.getDefault()
 
-        availableVoices.clear()
-        engine?.voices?.let { voices ->
-            val sorted = voices
-                .filter { !it.features.contains("notInstalled") }
-                .sortedWith(
-                    compareBy<android.speech.tts.Voice> { if (it.locale.language == "vi") 0 else 1 }
-                        .thenBy { if (it.isNetworkConnectionRequired) 1 else 0 }
-                        .thenBy { it.name }
-                )
-            availableVoices.addAll(sorted)
-        }
-
-        selectedVoiceName?.let { savedName ->
-            availableVoices.firstOrNull { it.name == savedName }?.let { voice ->
-                runCatching { engine?.voice = voice }.onFailure {
-                    selectedVoiceName = null
-                }
-            }
-        }
+        refreshVoicesList()
+        applyVoiceSelection(selectedVoiceName)
         engine?.setSpeechRate(speechRate)
+        engine?.setPitch(pitch)
 
         engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
@@ -125,13 +112,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     val idx = wordRanges.indexOfFirst { start in it || (it.first in start until end) }
                     if (idx >= 0) {
                         currentWordIndex = idx
-                        renderHighlight(scrollToWord = true)
+                        renderHighlight(scrollToWord = autoScroll)
                         updateStatusText(if (isPlaying) "Đang đọc" else "Đã dừng")
                     }
                 }
             }
 
             override fun onDone(utteranceId: String?) {
+                if (utteranceId == "test_voice") return
                 runOnUiThread {
                     if (isPlaying) {
                         val nextIdx = currentWordIndex + 1
@@ -156,10 +144,50 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onError(utteranceId: String?, errorCode: Int) {
                 runOnUiThread {
                     stopPlayback(resetToStart = false)
-                    binding.tvStatus.text = "Lỗi TTS (mã $errorCode) — thử đổi giọng Offline"
+                    binding.tvStatus.text = "Lỗi TTS (mã $errorCode) — đổi giọng hoặc kiểm tra dữ liệu VI"
                 }
             }
         })
+    }
+
+    private fun refreshVoicesList() {
+        val engine = tts ?: return
+        allVoices.clear()
+        engine.voices?.let { voices ->
+            val sorted = voices
+                .filter { !it.features.contains("notInstalled") }
+                .sortedWith(
+                    compareBy<android.speech.tts.Voice> { if (it.locale.language == "vi") 0 else 1 }
+                        .thenBy { if (it.isNetworkConnectionRequired) 1 else 0 }
+                        .thenBy { it.name }
+                )
+            allVoices.addAll(sorted)
+        }
+        rebuildDisplayedVoices()
+    }
+
+    private fun rebuildDisplayedVoices() {
+        displayedVoices.clear()
+        val filtered = if (preferOffline) {
+            allVoices.filter { !it.isNetworkConnectionRequired }
+        } else {
+            allVoices
+        }
+        displayedVoices.addAll(filtered.ifEmpty { allVoices })
+    }
+
+    private fun applyVoiceSelection(voiceName: String?) {
+        val engine = tts ?: return
+        if (voiceName.isNullOrBlank()) return
+        val target = allVoices.firstOrNull { it.name == voiceName } ?: return
+        val ok = runCatching {
+            engine.voice = target
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            selectedVoiceName = null
+            engine.language = Locale("vi", "VN")
+        }
     }
 
     private fun bindEvents() {
@@ -188,28 +216,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             saveHistoryEntry()
         }
 
-        binding.btnHistory.setOnClickListener {
-            showHistoryDialog()
-        }
+        binding.btnHistory.setOnClickListener { showHistoryDialog() }
 
         binding.btnPlayPause.setOnClickListener {
-            if (isPlaying) {
-                stopPlayback(resetToStart = false)
-            } else {
-                startPlayback()
-            }
+            if (isPlaying) stopPlayback(resetToStart = false) else startPlayback()
         }
 
-        binding.btnStop.setOnClickListener {
-            stopPlayback(resetToStart = true)
-        }
+        binding.btnStop.setOnClickListener { stopPlayback(resetToStart = true) }
 
         binding.btnPrev.setOnClickListener {
             if (wordRanges.isEmpty()) return@setOnClickListener
             val wasPlaying = isPlaying
             stopPlayback(resetToStart = false)
             currentWordIndex = (currentWordIndex - 15).coerceAtLeast(0)
-            renderHighlight(scrollToWord = true)
+            renderHighlight(scrollToWord = autoScroll)
             updateStatusText("Đã dừng")
             if (wasPlaying) startPlayback()
         }
@@ -219,14 +239,153 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val wasPlaying = isPlaying
             stopPlayback(resetToStart = false)
             currentWordIndex = (currentWordIndex + 15).coerceAtMost(wordRanges.lastIndex)
-            renderHighlight(scrollToWord = true)
+            renderHighlight(scrollToWord = autoScroll)
             updateStatusText("Đã dừng")
             if (wasPlaying) startPlayback()
         }
 
-        binding.btnSettings.setOnClickListener {
-            showSettingsDialog()
+        binding.btnSettings.setOnClickListener { showSettingsBottomSheet() }
+    }
+
+    private fun showSettingsBottomSheet() {
+        val sheet = BottomSheetDialog(this)
+        val view = layoutInflater.inflate(R.layout.dialog_reader_settings, null)
+        sheet.setContentView(view)
+
+        val btnClose = view.findViewById<MaterialButton>(R.id.btnCloseSettings)
+        val chipGroup = view.findViewById<ChipGroup>(R.id.chipGroupPreset)
+        val spVoices = view.findViewById<Spinner>(R.id.spVoices)
+        val tvRateValue = view.findViewById<TextView>(R.id.tvRateValue)
+        val seekRate = view.findViewById<SeekBar>(R.id.seekRate)
+        val tvFontSizeValue = view.findViewById<TextView>(R.id.tvFontSizeValue)
+        val seekFontSize = view.findViewById<SeekBar>(R.id.seekFontSize)
+        val cbPreferOffline = view.findViewById<CheckBox>(R.id.cbPreferOffline)
+        val cbKeepScreenOn = view.findViewById<CheckBox>(R.id.cbKeepScreenOn)
+        val cbAutoScroll = view.findViewById<CheckBox>(R.id.cbAutoScroll)
+        val btnTestVoice = view.findViewById<MaterialButton>(R.id.btnTestVoice)
+
+        btnClose.setOnClickListener { sheet.dismiss() }
+
+        fun syncRateUi() {
+            tvRateValue.text = String.format(Locale.US, "%.2fx", speechRate)
+            seekRate.progress = ((speechRate - 0.6f) / 0.1f).toInt().coerceIn(0, 14)
         }
+
+        fun bindVoicesAdapter() {
+            rebuildDisplayedVoices()
+            val labels = if (displayedVoices.isEmpty()) {
+                listOf("Giọng mặc định hệ thống")
+            } else {
+                displayedVoices.map { v ->
+                    val mode = if (v.isNetworkConnectionRequired) "Online" else "Offline"
+                    "${v.locale.toLanguageTag()} • ${v.name.takeLast(14)} ($mode)"
+                }
+            }
+            spVoices.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+            val idx = displayedVoices.indexOfFirst { it.name == selectedVoiceName }
+            if (idx >= 0) spVoices.setSelection(idx)
+        }
+
+        chipGroup.check(selectedPresetId)
+        bindVoicesAdapter()
+        syncRateUi()
+
+        seekFontSize.progress = (fontSizeSp - 16f).toInt().coerceIn(0, 14)
+        tvFontSizeValue.text = "${fontSizeSp.toInt()}sp"
+
+        cbPreferOffline.isChecked = preferOffline
+        cbKeepScreenOn.isChecked = keepScreenOn
+        cbAutoScroll.isChecked = autoScroll
+
+        chipGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            val id = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            selectedPresetId = id
+            when (id) {
+                R.id.chipDefault -> { speechRate = 1.05f; pitch = 1.0f }
+                R.id.chipSoftFemale -> { speechRate = 0.95f; pitch = 1.15f }
+                R.id.chipWarmFemale -> { speechRate = 0.92f; pitch = 0.92f }
+                R.id.chipMaleStory -> { speechRate = 1.0f; pitch = 0.80f }
+                R.id.chipFastRead -> { speechRate = 1.45f; pitch = 1.0f }
+            }
+            syncRateUi()
+            tts?.setSpeechRate(speechRate)
+            tts?.setPitch(pitch)
+            savePrefsAndHistory()
+        }
+
+        spVoices.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p0: AdapterView<*>?, p1: View?, pos: Int, id: Long) {
+                val chosen = displayedVoices.getOrNull(pos) ?: return
+                selectedVoiceName = chosen.name
+                applyVoiceSelection(chosen.name)
+                savePrefsAndHistory()
+            }
+            override fun onNothingSelected(p0: AdapterView<*>?) {}
+        }
+
+        seekRate.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                speechRate = 0.6f + progress * 0.1f
+                tvRateValue.text = String.format(Locale.US, "%.2fx", speechRate)
+                if (fromUser) {
+                    tts?.setSpeechRate(speechRate)
+                    savePrefsAndHistory()
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        seekFontSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                fontSizeSp = 16f + progress
+                tvFontSizeValue.text = "${fontSizeSp.toInt()}sp"
+                binding.tvReader.textSize = fontSizeSp
+                if (fromUser) savePrefsAndHistory()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        cbPreferOffline.setOnCheckedChangeListener { _, checked ->
+            preferOffline = checked
+            bindVoicesAdapter()
+            savePrefsAndHistory()
+        }
+
+        cbKeepScreenOn.setOnCheckedChangeListener { _, checked ->
+            setWakeLock(checked)
+            savePrefsAndHistory()
+        }
+
+        cbAutoScroll.setOnCheckedChangeListener { _, checked ->
+            autoScroll = checked
+            savePrefsAndHistory()
+        }
+
+        btnTestVoice.setOnClickListener {
+            val engine = tts
+            if (!ttsReady || engine == null) {
+                Toast.makeText(this, "TTS chưa sẵn sàng", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            engine.setSpeechRate(speechRate)
+            engine.setPitch(pitch)
+            val params = Bundle().apply {
+                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "test_voice")
+            }
+            val res = engine.speak(
+                "Nghe thử giọng đọc tiếng Việt cho ứng dụng Đọc To.",
+                TextToSpeech.QUEUE_FLUSH,
+                params,
+                "test_voice"
+            )
+            if (res == TextToSpeech.ERROR) {
+                binding.tvStatus.text = "Nghe thử thất bại — kiểm tra gói tiếng Việt TTS"
+            }
+        }
+
+        sheet.show()
     }
 
     private fun loadFromUri(uri: Uri) {
@@ -248,9 +407,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun queryDisplayName(uri: Uri): String? {
         return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
     }
 
     private fun loadSampleStory() {
@@ -259,18 +416,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             Cuối cùng bọn họ cũng nguyện ý đề ra một phương pháp là đồng ý cung cấp một số lệnh bài cho các tông phái. Chỉ cần có lệnh bài này thì khi đến các khe hở không gian ở Trụy Ma cốc sẽ được đi vào.
 
             Đương nhiên việc làm này sẽ làm cho các vị tán tu bất mãn. Vì vậy Quỷ Linh Môn bọn họ cũng đã tung ra hơn một trăm cái lệnh bài cho các tông phái nhỏ và các vị tán tu.
-
-            Bây giờ sắp tới lúc nhập cốc nên ở Xương Châu trở nên náo nhiệt hơn. Còn ở vùng phụ cận của Vạn Lĩnh Sơn Mạch lại có nhiều tu sĩ từ nước khác tới.
         """.trimIndent()
         rebuildWordsAndRender(0, scrollToWord = false)
     }
 
     private fun rebuildWordsAndRender(startIndex: Int, scrollToWord: Boolean) {
         wordRanges.clear()
-        val regex = Regex("\\S+")
-        regex.findAll(fullText).forEach { match ->
-            wordRanges.add(match.range)
-        }
+        Regex("\\S+").findAll(fullText).forEach { wordRanges.add(it.range) }
         currentWordIndex = startIndex.coerceIn(0, (wordRanges.size - 1).coerceAtLeast(0))
         binding.tvTitle.text = currentTitle
         renderHighlight(scrollToWord = scrollToWord)
@@ -331,6 +483,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
         engine.setSpeechRate(speechRate)
+        engine.setPitch(pitch)
         val utteranceId = "utt_$wordIndex"
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
@@ -339,7 +492,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val res = engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
         if (res == TextToSpeech.ERROR) {
             stopPlayback(resetToStart = false)
-            binding.tvStatus.text = "TTS từ chối phát (ERROR) — kiểm tra giọng hệ thống"
+            binding.tvStatus.text = "TTS từ chối phát (ERROR) — thử Nghe thử giọng"
         }
     }
 
@@ -350,7 +503,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         setWakeLock(false)
         if (resetToStart) {
             currentWordIndex = 0
-            renderHighlight(scrollToWord = true)
+            renderHighlight(scrollToWord = autoScroll)
         }
         updateStatusText("Đã dừng")
         saveHistoryEntry()
@@ -364,92 +517,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun setWakeLock(enable: Boolean) {
         keepScreenOn = enable
-        if (enable) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
+        if (enable) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updateWakeLockUi()
     }
 
     private fun updateWakeLockUi() {
         binding.tvWakeLock.text = if (keepScreenOn) "Wake Lock: Đang giữ" else "Wake Lock: Đã nhả"
-    }
-
-    private fun showSettingsDialog() {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 32, 48, 16)
-        }
-
-        val voiceLabels = availableVoices.map { v ->
-            val offline = if (v.isNetworkConnectionRequired) "Online" else "Offline"
-            "${v.locale.toLanguageTag()} • ${v.name.takeLast(12)} ($offline)"
-        }
-        val spinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                voiceLabels.ifEmpty { listOf("Giọng mặc định hệ thống") }
-            )
-            val idx = availableVoices.indexOfFirst { it.name == selectedVoiceName }
-            if (idx >= 0) setSelection(idx)
-        }
-
-        val rateLabel = TextView(this).apply {
-            text = "Tốc độ đọc: ${String.format(Locale.US, "%.1fx", speechRate)}"
-            setPadding(0, 24, 0, 8)
-        }
-        val seekRate = SeekBar(this).apply {
-            max = 12
-            progress = ((speechRate - 0.6f) * 10).toInt().coerceIn(0, 12)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    val r = 0.6f + p * 0.1f
-                    rateLabel.text = "Tốc độ đọc: ${String.format(Locale.US, "%.1fx", r)}"
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        val wakeSwitch = Switch(this).apply {
-            text = "Giữ màn hình sáng khi đọc"
-            isChecked = keepScreenOn
-            setPadding(0, 24, 0, 0)
-        }
-
-        container.addView(TextView(this).apply { text = "Giọng đọc (ưu tiên offline)" })
-        container.addView(spinner)
-        container.addView(rateLabel)
-        container.addView(seekRate)
-        container.addView(wakeSwitch)
-
-        AlertDialog.Builder(this)
-            .setTitle("Cài đặt đọc")
-            .setView(container)
-            .setPositiveButton("Áp dụng") { _, _ ->
-                if (availableVoices.isNotEmpty() && spinner.selectedItemPosition in availableVoices.indices) {
-                    val chosen = availableVoices[spinner.selectedItemPosition]
-                    val applied = runCatching {
-                        tts?.voice = chosen
-                        true
-                    }.getOrDefault(false)
-                    if (applied) {
-                        selectedVoiceName = chosen.name
-                    } else {
-                        selectedVoiceName = null
-                        Toast.makeText(this, "Không áp dụng được giọng này, dùng mặc định", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                speechRate = 0.6f + seekRate.progress * 0.1f
-                tts?.setSpeechRate(speechRate)
-                setWakeLock(wakeSwitch.isChecked)
-                savePrefsAndHistory()
-                if (isPlaying) speakFrom(currentWordIndex)
-            }
-            .setNegativeButton("Đóng", null)
-            .show()
     }
 
     private fun showHistoryDialog() {
@@ -468,7 +542,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 stopPlayback(resetToStart = false)
                 currentTitle = item.title
                 fullText = item.text
-                rebuildWordsAndRender(item.wordIndex, scrollToWord = true)
+                rebuildWordsAndRender(item.wordIndex, scrollToWord = autoScroll)
             }
             .setNegativeButton("Đóng", null)
             .show()
@@ -509,17 +583,27 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         prefs.edit()
             .putFloat("rate", speechRate)
-            .putString("voice", selectedVoiceName)
+            .putFloat("pitch", pitch)
+            .putFloat("fontSize", fontSizeSp)
+            .putBoolean("preferOffline", preferOffline)
             .putBoolean("wake", keepScreenOn)
+            .putBoolean("autoScroll", autoScroll)
+            .putInt("presetId", selectedPresetId)
+            .putString("voice", selectedVoiceName)
             .putString("history", arr.toString())
             .apply()
     }
 
     private fun loadPrefsAndHistory() {
         val prefs = getSharedPreferences("doctotruyen_prefs", Context.MODE_PRIVATE)
-        speechRate = prefs.getFloat("rate", 1.0f)
-        selectedVoiceName = prefs.getString("voice", null)
+        speechRate = prefs.getFloat("rate", 1.05f)
+        pitch = prefs.getFloat("pitch", 1.0f)
+        fontSizeSp = prefs.getFloat("fontSize", 21f)
+        preferOffline = prefs.getBoolean("preferOffline", true)
         keepScreenOn = prefs.getBoolean("wake", false)
+        autoScroll = prefs.getBoolean("autoScroll", true)
+        selectedPresetId = prefs.getInt("presetId", R.id.chipDefault)
+        selectedVoiceName = prefs.getString("voice", null)
 
         history.clear()
         val raw = prefs.getString("history", null) ?: return
