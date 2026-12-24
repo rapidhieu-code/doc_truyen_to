@@ -82,27 +82,42 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
-            binding.tvStatus.text = "TTS chưa sẵn sàng trên thiết bị"
+            binding.tvStatus.text = "TTS chưa sẵn sàng (code=$status)"
             return
         }
         ttsReady = true
-        tts?.language = Locale("vi", "VN")
+
+        val engine = tts
+        val viLocale = Locale("vi", "VN")
+        val langResult = engine?.isLanguageAvailable(viLocale) ?: TextToSpeech.LANG_MISSING_DATA
+        if (langResult >= TextToSpeech.LANG_AVAILABLE) {
+            engine?.language = viLocale
+        } else {
+            engine?.language = Locale.getDefault()
+        }
 
         availableVoices.clear()
-        tts?.voices?.let { voices ->
-            val sorted = voices.sortedWith(
-                compareBy<android.speech.tts.Voice> { if (it.locale.language == "vi") 0 else 1 }
-                    .thenBy { it.name }
-            )
+        engine?.voices?.let { voices ->
+            val sorted = voices
+                .filter { !it.features.contains("notInstalled") }
+                .sortedWith(
+                    compareBy<android.speech.tts.Voice> { if (it.locale.language == "vi") 0 else 1 }
+                        .thenBy { if (it.isNetworkConnectionRequired) 1 else 0 }
+                        .thenBy { it.name }
+                )
             availableVoices.addAll(sorted)
         }
 
         selectedVoiceName?.let { savedName ->
-            availableVoices.firstOrNull { it.name == savedName }?.let { tts?.voice = it }
+            availableVoices.firstOrNull { it.name == savedName }?.let { voice ->
+                runCatching { engine?.voice = voice }.onFailure {
+                    selectedVoiceName = null
+                }
+            }
         }
-        tts?.setSpeechRate(speechRate)
+        engine?.setSpeechRate(speechRate)
 
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+        engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
 
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
@@ -135,6 +150,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 runOnUiThread {
                     stopPlayback(resetToStart = false)
                     binding.tvStatus.text = "Lỗi phát giọng đọc TTS"
+                }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                runOnUiThread {
+                    stopPlayback(resetToStart = false)
+                    binding.tvStatus.text = "Lỗi TTS (mã $errorCode) — thử đổi giọng Offline"
                 }
             }
         })
@@ -294,18 +316,31 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speakFrom(wordIndex: Int) {
+        val engine = tts
+        if (!ttsReady || engine == null) return
         val startOffset = wordRanges.getOrNull(wordIndex)?.first ?: 0
-        val chunk = fullText.substring(startOffset).take(3500)
+        if (startOffset >= fullText.length) {
+            stopPlayback(resetToStart = true)
+            return
+        }
+        val rawChunk = fullText.substring(startOffset).take(1200)
+        val cutPos = rawChunk.lastIndexOfAny(charArrayOf('\n', '.', '!', '?'))
+        val chunk = if (cutPos > 200) rawChunk.substring(0, cutPos + 1) else rawChunk
         if (chunk.isBlank()) {
             stopPlayback(resetToStart = true)
             return
         }
-        tts?.setSpeechRate(speechRate)
+        engine.setSpeechRate(speechRate)
+        val utteranceId = "utt_$wordIndex"
         val params = Bundle().apply {
-            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "utt_$wordIndex")
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
         }
         updateStatusText("Đang đọc")
-        tts?.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, "utt_$wordIndex")
+        val res = engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        if (res == TextToSpeech.ERROR) {
+            stopPlayback(resetToStart = false)
+            binding.tvStatus.text = "TTS từ chối phát (ERROR) — kiểm tra giọng hệ thống"
+        }
     }
 
     private fun stopPlayback(resetToStart: Boolean) {
@@ -366,7 +401,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setPadding(0, 24, 0, 8)
         }
         val seekRate = SeekBar(this).apply {
-            max = 12 // 0.6x -> 1.8x
+            max = 12
             progress = ((speechRate - 0.6f) * 10).toInt().coerceIn(0, 12)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
@@ -396,8 +431,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .setPositiveButton("Áp dụng") { _, _ ->
                 if (availableVoices.isNotEmpty() && spinner.selectedItemPosition in availableVoices.indices) {
                     val chosen = availableVoices[spinner.selectedItemPosition]
-                    selectedVoiceName = chosen.name
-                    tts?.voice = chosen
+                    val applied = runCatching {
+                        tts?.voice = chosen
+                        true
+                    }.getOrDefault(false)
+                    if (applied) {
+                        selectedVoiceName = chosen.name
+                    } else {
+                        selectedVoiceName = null
+                        Toast.makeText(this, "Không áp dụng được giọng này, dùng mặc định", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 speechRate = 0.6f + seekRate.progress * 0.1f
                 tts?.setSpeechRate(speechRate)
