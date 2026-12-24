@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#151820"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Giọng đọc &amp; hiển thị"
+                android:textColor="#F1F3F7"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCloseSettings"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:text="Đóng"
+                android:textAllCaps="false"
+                android:textColor="#E6E7EB"
+                app:backgroundTint="#252B38"
+                app:cornerRadius="8dp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Preset giọng (Offline)"
+            android:textColor="#A7B0C0"
+            android:textSize="12sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupPreset"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipDefault"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Mặc định"
+                android:textColor="#E6E7EB" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSoftFemale"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Nữ dịu nhẹ"
+                android:textColor="#E6E7EB" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipWarmFemale"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Nữ trầm ấm"
+                android:textColor="#E6E7EB" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipMaleStory"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Nam kể chuyện"
+                android:textColor="#E6E7EB" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipFastRead"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Đọc nhanh"
+                android:textColor="#E6E7EB" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Giọng hệ thống"
+            android:textColor="#A7B0C0"
+            android:textSize="12sp" />
+
+        <Spinner
+            android:id="@+id/spVoices"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="6dp"
+            android:background="#202632"
+            android:paddingHorizontal="8dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Tốc độ đọc"
+                android:textColor="#E6E7EB"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/tvRateValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="1.05x"
+                android:textColor="#A7B0C0"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <SeekBar
+            android:id="@+id/seekRate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:max="14" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Cỡ chữ"
+                android:textColor="#E6E7EB"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/tvFontSizeValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="21sp"
+                android:textColor="#A7B0C0"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <SeekBar
+            android:id="@+id/seekFontSize"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:max="14" />
+
+        <CheckBox
+            android:id="@+id/cbPreferOffline"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Chỉ ưu tiên giọng Offline"
+            android:textColor="#E6E7EB" />
+
+        <CheckBox
+            android:id="@+id/cbKeepScreenOn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Giữ màn hình luôn sáng khi đọc"
+            android:textColor="#E6E7EB" />
+
+        <CheckBox
+            android:id="@+id/cbAutoScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Tự cuộn theo chữ đang đọc"
+            android:textColor="#E6E7EB" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnTestVoice"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:layout_marginTop="14dp"
+            android:text="Nghe thử giọng"
+            android:textAllCaps="false"
+            android:textColor="#E6E7EB"
+            app:cornerRadius="8dp"
+            app:strokeColor="#3A4356" />
+    </LinearLayout>
+</ScrollView>
